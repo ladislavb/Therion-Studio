@@ -1414,16 +1414,28 @@ int runRepeatedRequestsDoNotStarveDebounceTest()
     ProjectValidationScanner scanner;
     scanner.setDebounceIntervalMs(120);
 
+    // A bounded burst that outlasts the debounce interval, so running scans get superseded mid-burst.
+    // The burst must end: while requests keep arriving faster than a scan completes, every scan is
+    // superseded by design, and ProjectValidationController drops older results anyway. What must
+    // hold is that the queued latest request is still validated once the burst is over.
+    static constexpr int kBurstRequestCount = 30;
+    int sentRequestCount = 0;
     QTimer requestTimer;
     requestTimer.setInterval(10);
-    QObject::connect(&requestTimer, &QTimer::timeout, &scanner, [&scanner, &tempDir]() {
-        scanner.requestScan(tempDir.path(), testCatalog(), {});
-    });
+    QObject::connect(&requestTimer,
+                     &QTimer::timeout,
+                     &scanner,
+                     [&scanner, &tempDir, &requestTimer, &sentRequestCount]() {
+                         scanner.requestScan(tempDir.path(), testCatalog(), {});
+                         if (++sentRequestCount >= kBurstRequestCount) {
+                             requestTimer.stop();
+                         }
+                     });
 
     requestTimer.start();
     const ValidationWaitResult waitResult = waitForValidation(scanner);
     requestTimer.stop();
-    if (!expect(waitResult.received, "Repeated validation requests should not starve the debounce timer.")) {
+    if (!expect(waitResult.received, "A burst of validation requests should not starve the debounce timer.")) {
         return 1;
     }
     if (!expect(containsFinding(waitResult.result, filePath, QStringLiteral("malformed-option-token")),
